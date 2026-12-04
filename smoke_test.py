@@ -48,6 +48,7 @@ def main():
         assert pred.shape == gt.shape, f"Shape mismatch: {pred.shape} vs {gt.shape}"
 
         lcfg = cfg["loss"]
+        dcfg = cfg["data"]
         lambda_sep = float(lcfg.get("lambda_sep", 0.0))
         pred_alt = net_g(x, phase_id=(phase_id + 1) % 3) if (use_phase_cond and lambda_sep > 0) else None
 
@@ -58,6 +59,12 @@ def main():
             lambda_sep=lambda_sep,
             sep_margin=float(lcfg.get("sep_margin", 0.20)),
             gan_mode=str(lcfg["gan_mode"]),
+            roi_weight=float(lcfg.get("roi_weight", 1.0)),
+            focus_weight=float(lcfg.get("focus_weight", 1.0)),
+            hu_window=tuple(float(v) for v in dcfg.get("hu_window", [-1000.0, 1000.0])),
+            focus_hu_window=tuple(float(v) for v in lcfg.get("focus_hu_window", [-100.0, 300.0])),
+            lambda_gdl=float(lcfg.get("lambda_gdl", 0.0)),
+            lambda_mind=float(lcfg.get("lambda_mind", 0.0)),
         )
         if net_d is not None:
             disc_fake = net_d(x, pred, phase_id=phase_id) if use_phase_cond else net_d(x, pred)
@@ -80,7 +87,8 @@ def main():
         n_d = sum(p.numel() for p in net_d.parameters()) if net_d is not None else 0
         print(
             f"[PASS] {os.path.basename(cfg_path):32s} | cond={str(use_phase_cond):5s} | G={n_g/1e6:.3f}M | D={n_d/1e6:.3f}M | "
-            f"g_total={stats['g_total']:.3f} | sp={stats['g_sparse']:.4f} | sep={stats['g_sep']:.4f}"
+            f"g_total={stats['g_total']:.3f} | sp={stats['g_sparse']:.4f} | sep={stats['g_sep']:.4f} | "
+            f"gdl={stats['g_gdl']:.4f} | mind={stats['g_mind']:.4f}"
         )
 
     with open(config_paths[-1], "r", encoding="utf-8") as f:

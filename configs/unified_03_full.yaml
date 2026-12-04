@@ -1,4 +1,5 @@
-# Unified 03 (Proposed): Full Phase-Conditioned 3D DynMamba-GAN (Phase-FiLM + Delta-HU + L_sparse + L_sep)
+# Unified 03 (Proposed): Full Phase-Conditioned 3D DynMamba-GAN
+# (Tri-plane 3D Mamba + DWConv + Phase-FiLM + Delta-HU + SpectralNorm PatchGAN + HU-Windowed L1 + GDL + MIND + L_sparse + L_sep)
 experiment_name: "unified_03_full"
 seed: 42
 
@@ -12,9 +13,12 @@ model:
   use_phase_cond: true
   num_phases: 3
   phase_emb_dim: 32
+  scan_mode: "triplane"
+  use_mamba_dwconv: true
   use_gan: true
   disc_ndf: 32
   disc_n_layers: 3
+  disc_spectral_norm: true
 
 loss:
   gan_mode: "lsgan"
@@ -24,6 +28,10 @@ loss:
   lambda_sep: 10.0
   sep_margin: 0.20
   roi_weight: 1.0
+  focus_weight: 3.0
+  focus_hu_window: [-100.0, 300.0]
+  lambda_gdl: 10.0
+  lambda_mind: 5.0
 
 data:
   phase: "all"
@@ -46,6 +54,6 @@ train:
   beta1: 0.5
   beta2: 0.999
   poly_power: 0.9
-  gan_warmup_epochs: 2
+  gan_warmup_epochs: 4
   amp: true
   grad_clip_norm: 5.0

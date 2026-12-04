@@ -26,6 +26,8 @@ def build_generator(cfg: Dict, allow_fallback: bool = False) -> nn.Module:
             num_phases=int(mcfg.get("num_phases", 3)),
             phase_emb_dim=int(mcfg.get("phase_emb_dim", 32)),
             allow_fallback=allow_fallback,
+            scan_mode=str(mcfg.get("scan_mode", "legacy")),
+            use_mamba_dwconv=bool(mcfg.get("use_mamba_dwconv", False)),
         )
     elif mtype == "unet3d":
         net_g = UNet3DGenerator(**common_kwargs)
@@ -49,6 +51,7 @@ def build_discriminator(cfg: Dict) -> Optional[nn.Module]:
         n_layers=int(mcfg.get("disc_n_layers", mcfg.get("n_layers_d", 3))),
         use_phase_cond=bool(mcfg.get("use_phase_cond", False)),
         num_phases=int(mcfg.get("num_phases", 3)),
+        use_spectral_norm=bool(mcfg.get("disc_spectral_norm", False)),
     )
     init_weights(net_d, init_type="normal", init_gain=0.02)
     return net_d

@@ -251,6 +251,7 @@ def main():
             )
 
         lambda_sep = float(lcfg.get("lambda_sep", 0.0))
+        focus_hu_window = tuple(float(x) for x in lcfg.get("focus_hu_window", [-100.0, 300.0]))
         criterion_g = PhaseAwareLoss(
             lambda_adv=float(lcfg.get("lambda_adv", 1.0)),
             lambda_pix=float(lcfg.get("lambda_pix", 100.0)),
@@ -259,6 +260,11 @@ def main():
             sep_margin=float(lcfg.get("sep_margin", 0.20)),
             gan_mode=str(lcfg.get("gan_mode", "lsgan")),
             roi_weight=float(lcfg.get("roi_weight", 1.0)),
+            focus_weight=float(lcfg.get("focus_weight", 1.0)),
+            hu_window=hu_window,
+            focus_hu_window=focus_hu_window,
+            lambda_gdl=float(lcfg.get("lambda_gdl", 0.0)),
+            lambda_mind=float(lcfg.get("lambda_mind", 0.0)),
         )
         criterion_d = GANLoss3D(gan_mode=str(lcfg.get("gan_mode", "lsgan")))
 
@@ -306,7 +312,16 @@ def main():
                 net_d.train()
 
             use_adv_now = (net_d is not None) and (epoch > warmup_epochs)
-            epoch_logs: Dict[str, List[float]] = {"g_total": [], "g_pix": [], "g_sparse": [], "g_sep": [], "g_adv": [], "d_loss": []}
+            epoch_logs: Dict[str, List[float]] = {
+                "g_total": [],
+                "g_pix": [],
+                "g_sparse": [],
+                "g_sep": [],
+                "g_gdl": [],
+                "g_mind": [],
+                "g_adv": [],
+                "d_loss": [],
+            }
 
             opt_g.zero_grad(set_to_none=True)
             if opt_d is not None:
@@ -359,7 +374,7 @@ def main():
                     opt_g.zero_grad(set_to_none=True)
                     sched_g.step()
 
-                for k in ("g_total", "g_pix", "g_sparse", "g_sep", "g_adv"):
+                for k in ("g_total", "g_pix", "g_sparse", "g_sep", "g_gdl", "g_mind", "g_adv"):
                     epoch_logs[k].append(g_stats[k])
 
                 if use_adv_now and net_d is not None and opt_d is not None and scaler_d is not None:
@@ -398,7 +413,8 @@ def main():
                     print(
                         f"  [Epoch {epoch:02d}/{epochs}] Step {step_idx:04d}/{len(train_loader):04d} | "
                         f"G={g_stats['g_total']:.2f} (pix={g_stats['g_pix']:.4f}, sp={g_stats['g_sparse']:.4f}, "
-                        f"sep={g_stats['g_sep']:.4f}, adv={g_stats['g_adv']:.4f}) | D={epoch_logs['d_loss'][-1]:.4f}",
+                        f"sep={g_stats['g_sep']:.4f}, gdl={g_stats['g_gdl']:.4f}, mind={g_stats['g_mind']:.4f}, "
+                        f"adv={g_stats['g_adv']:.4f}) | D={epoch_logs['d_loss'][-1]:.4f}",
                         flush=True,
                     )
 
@@ -419,6 +435,8 @@ def main():
                     "train_g_pix": float(np.mean(epoch_logs["g_pix"])),
                     "train_g_sparse": float(np.mean(epoch_logs["g_sparse"])),
                     "train_g_sep": float(np.mean(epoch_logs["g_sep"])),
+                    "train_g_gdl": float(np.mean(epoch_logs["g_gdl"])),
+                    "train_g_mind": float(np.mean(epoch_logs["g_mind"])),
                     "train_g_adv": float(np.mean(epoch_logs["g_adv"])),
                     "train_d_loss": float(np.mean(epoch_logs["d_loss"])),
                     **val_metrics,

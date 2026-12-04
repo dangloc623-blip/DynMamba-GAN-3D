@@ -98,17 +98,45 @@ def make_res_layer(inplanes, planes, blocks, stride=1, mamba_layer=None):
 
 
 class MambaLayer(nn.Module):
-    """4-directional 3D sequence Mamba layer with InstanceNorm3d."""
+    """
+    3D Mamba SSM layer with InstanceNorm3d.
+    Supports:
+    - scan_mode="triplane": 6-directional bidirectional 3D scan along Axial (D,H,W),
+      Coronal (H,D,W), and Sagittal (W,D,H) axes to preserve 3D continuity & prevent Z-striping.
+    - scan_mode="legacy": original 4-way flattened scan for backward-compatible baselines.
+    - use_dwconv=True: parallel 3D Depthwise Convolution branch to preserve high-frequency vessel details.
+    """
 
-    def __init__(self, dim, d_state=16, d_conv=4, expand=2, allow_fallback=False):
+    def __init__(
+        self,
+        dim,
+        d_state=16,
+        d_conv=4,
+        expand=2,
+        allow_fallback=False,
+        scan_mode: str = "legacy",
+        use_dwconv: bool = False,
+    ):
         super().__init__()
         self.dim = dim
+        self.scan_mode = str(scan_mode).lower()
+        if self.scan_mode not in ("legacy", "triplane"):
+            raise ValueError(f"Unsupported scan_mode: {scan_mode}. Choose 'legacy' or 'triplane'.")
         self.nin = conv1x1(dim, dim)
         self.nin2 = conv1x1(dim, dim)
         self.norm2 = norm3d(dim)
         self.relu2 = nn.ReLU(inplace=True)
         self.norm = norm3d(dim)
         self.relu = nn.ReLU(inplace=True)
+
+        if use_dwconv:
+            self.dw_conv3d = nn.Sequential(
+                nn.Conv3d(dim, dim, kernel_size=3, padding=1, groups=dim, bias=False),
+                norm3d(dim),
+                nn.SiLU(inplace=True),
+            )
+        else:
+            self.dw_conv3d = None
 
         if _MambaSSM is not None:
             self.mamba = _MambaSSM(
@@ -127,6 +155,12 @@ class MambaLayer(nn.Module):
                 "or pass allow_fallback=True for CPU smoke testing."
             )
 
+    def _bi_scan(self, seq: torch.Tensor) -> torch.Tensor:
+        """Bidirectional SSM scan along sequence dimension (B, L, C)."""
+        y_fwd = self.mamba(seq)
+        y_bwd = torch.flip(self.mamba(torch.flip(seq, dims=[1]).contiguous()), dims=[1])
+        return y_fwd + y_bwd
+
     def forward(self, x):
         B, C = x.shape[:2]
         x = self.nin(x)
@@ -134,25 +168,45 @@ class MambaLayer(nn.Module):
         x = self.relu(x)
         act_x = x
         assert C == self.dim
-        n_tokens = x.shape[2:].numel()
-        img_dims = x.shape[2:]
-        x_flat = x.reshape(B, C, n_tokens).transpose(-1, -2).contiguous()
+        D, H, W = x.shape[2:]
+        n_tokens = D * H * W
 
-        x_flip_l = torch.flip(x_flat, dims=[2]).contiguous()
-        x_flip_c = torch.flip(x_flat, dims=[1]).contiguous()
-        x_flip_lc = torch.flip(x_flat, dims=[1, 2]).contiguous()
+        if self.scan_mode == "triplane":
+            # 1. Axial (D, H, W)
+            seq_ax = x.reshape(B, C, n_tokens).transpose(1, 2).contiguous()
+            out_ax = self._bi_scan(seq_ax).transpose(1, 2).reshape(B, C, D, H, W)
 
-        x_ori = self.mamba(x_flat)
-        x_mamba_l = self.mamba(x_flip_l)
-        x_mamba_c = self.mamba(x_flip_c)
-        x_mamba_lc = self.mamba(x_flip_lc)
+            # 2. Coronal (H, D, W)
+            seq_cor = x.permute(0, 1, 3, 2, 4).reshape(B, C, n_tokens).transpose(1, 2).contiguous()
+            out_cor = self._bi_scan(seq_cor).transpose(1, 2).reshape(B, C, H, D, W).permute(0, 1, 3, 2, 4)
 
-        x_ori_l = torch.flip(x_mamba_l, dims=[2])
-        x_ori_c = torch.flip(x_mamba_c, dims=[1])
-        x_ori_lc = torch.flip(x_mamba_lc, dims=[1, 2])
-        x_mamba = (x_ori + x_ori_l + x_ori_c + x_ori_lc) / 4.0
+            # 3. Sagittal (W, D, H)
+            seq_sag = x.permute(0, 1, 4, 2, 3).reshape(B, C, n_tokens).transpose(1, 2).contiguous()
+            out_sag = self._bi_scan(seq_sag).transpose(1, 2).reshape(B, C, W, D, H).permute(0, 1, 3, 4, 2)
 
-        out = x_mamba.transpose(-1, -2).reshape(B, C, *img_dims)
+            out = (out_ax + out_cor + out_sag) / 6.0
+        else:
+            x_flat = x.reshape(B, C, n_tokens).transpose(-1, -2).contiguous()
+
+            x_flip_l = torch.flip(x_flat, dims=[2]).contiguous()
+            x_flip_c = torch.flip(x_flat, dims=[1]).contiguous()
+            x_flip_lc = torch.flip(x_flat, dims=[1, 2]).contiguous()
+
+            x_ori = self.mamba(x_flat)
+            x_mamba_l = self.mamba(x_flip_l)
+            x_mamba_c = self.mamba(x_flip_c)
+            x_mamba_lc = self.mamba(x_flip_lc)
+
+            x_ori_l = torch.flip(x_mamba_l, dims=[2])
+            x_ori_c = torch.flip(x_mamba_c, dims=[1])
+            x_ori_lc = torch.flip(x_mamba_lc, dims=[1, 2])
+            x_mamba = (x_ori + x_ori_l + x_ori_c + x_ori_lc) / 4.0
+
+            out = x_mamba.transpose(-1, -2).reshape(B, C, D, H, W)
+
+        if self.dw_conv3d is not None:
+            out = out + self.dw_conv3d(act_x)
+
         out = out + act_x
         out = self.nin2(out)
         out = self.norm2(out)
@@ -240,6 +294,8 @@ class DynMambaGenerator3D(nn.Module):
         num_phases: int = 3,
         phase_emb_dim: int = 32,
         allow_fallback: bool = False,
+        scan_mode: str = "legacy",
+        use_mamba_dwconv: bool = False,
     ):
         super().__init__()
         self.in_ch = in_ch
@@ -253,7 +309,12 @@ class DynMambaGenerator3D(nn.Module):
         def _make_mamba(dim):
             if not use_mamba:
                 return None
-            return MambaLayer(dim, allow_fallback=allow_fallback)
+            return MambaLayer(
+                dim,
+                allow_fallback=allow_fallback,
+                scan_mode=scan_mode,
+                use_dwconv=use_mamba_dwconv,
+            )
 
         self.in_conv = DoubleConv(in_ch, channels, stride=2, kernel_size=3)
         self.pooling = nn.AdaptiveAvgPool3d((1, 1, 1))
