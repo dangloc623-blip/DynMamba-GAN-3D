@@ -20,6 +20,11 @@ loss:
   gan_mode: "lsgan"
   lambda_adv: 1.0
   lambda_pix: 100.0
+  focus_weight: 4.0
+  focus_hu_window: [-50.0, 350.0]
+  lambda_delta_hu: 20.0
+  lambda_edge: 15.0
+  edge_alpha: 5.0
   lambda_sparse: 5.0
   lambda_sep: 10.0
   sep_margin: 0.20
